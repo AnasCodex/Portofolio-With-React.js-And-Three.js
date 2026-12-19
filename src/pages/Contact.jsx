@@ -1,13 +1,45 @@
 import emailjs from '@emailjs/browser';
 import { Canvas } from '@react-three/fiber';
-import { Suspense, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 
 import { Fox } from '../models';
 import useAlert from '../hooks/useAlert';
 import { Alert, Loader } from '../components';
 
 const Contact = () => {
-  const formRef = useRef();
+  const sending = useRef(false);
+  const lastSent = useRef(0);
+  const captchaHost = useRef(null);
+  const captchaWidget = useRef(null);
+  const siteKey = import.meta.env.VITE_APP_EMAILJS_RECAPTCHA_SITE_KEY;
+
+  useEffect(() => {
+    if (!siteKey) return;
+    const scriptUrl = 'https://www.google.com/recaptcha/api.js?render=explicit';
+    let script = document.querySelector('script[data-contact-captcha]');
+    if (!script) {
+      script = document.createElement('script');
+      script.src = scriptUrl;
+      script.async = true;
+      script.dataset.contactCaptcha = '';
+      document.head.append(script);
+    }
+    let active = true;
+    const render = () => window.grecaptcha?.ready(() => {
+      if (active && captchaHost.current && captchaWidget.current === null) {
+        captchaWidget.current = window.grecaptcha.render(captchaHost.current, {
+          sitekey: siteKey,
+          size: 'compact',
+        });
+      }
+    });
+    if (window.grecaptcha) render();
+    else script.addEventListener('load', render, { once: true });
+    return () => {
+      active = false;
+      script.removeEventListener('load', render);
+    };
+  }, [siteKey]);
   const [form, setForm] = useState({ name: '', email: '', message: '' });
   const { alert, showAlert, hideAlert } = useAlert();
   const [loading, setLoading] = useState(false);
@@ -22,6 +54,30 @@ const Contact = () => {
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (sending.current) return;
+    if (Date.now() - lastSent.current < 30000) {
+      window.alert('Please wait 30 seconds before sending another message.');
+      return;
+    }
+    const name = form.name.trim();
+    const email = form.email.trim();
+    const message = form.message.trim();
+    if (
+      !name || name.length > 150 || /[\r\n]/.test(name) ||
+      email.length > 150 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      message.length < 10 || message.length > 5000
+    ) {
+      window.alert('Enter your name, a valid email address, and a message of at least 10 characters.');
+      return;
+    }
+    if (new FormData(e.currentTarget).get('company_website')) return;
+    const widget = captchaWidget.current;
+    const token = widget === null ? '' : window.grecaptcha?.getResponse(widget);
+    if (siteKey && !token) {
+      window.alert('Complete the security check. If it does not appear, reload or email me directly.');
+      return;
+    }
+    sending.current = true;
     setLoading(true);
     setCurrentAnimation('hit');
 
@@ -30,16 +86,20 @@ const Contact = () => {
         import.meta.env.VITE_APP_EMAILJS_SERVICE_ID,
         import.meta.env.VITE_APP_EMAILJS_TEMPLATE_ID,
         {
-          from_name: form.name,
-          to_name: 'Anas Codex',
-          from_email: form.email,
-          to_email: 'anas.coding404@gmail.com',
-          message: form.message,
+          from_name: name,
+          from_email: email,
+          user_name: name,
+          user_email: email,
+          reply_to: email,
+          subject: 'Portfolio inquiry',
+          message,
+          ...(token ? { 'g-recaptcha-response': token } : {}),
         },
         import.meta.env.VITE_APP_EMAILJS_PUBLIC_KEY
       )
       .then(
         () => {
+          lastSent.current = Date.now();
           setLoading(false);
           showAlert({
             show: true,
@@ -57,9 +117,8 @@ const Contact = () => {
             });
           }, [3000]);
         },
-        (error) => {
+        () => {
           setLoading(false);
-          console.error(error);
           setCurrentAnimation('idle');
 
           showAlert({
@@ -68,7 +127,11 @@ const Contact = () => {
             type: 'danger',
           });
         }
-      );
+      )
+      .finally(() => {
+        sending.current = false;
+        if (widget !== null) window.grecaptcha?.reset(widget);
+      });
   };
 
   return (
@@ -79,7 +142,6 @@ const Contact = () => {
         <h1 className="head-text">Get in Touch</h1>
 
         <form
-          ref={formRef}
           onSubmit={handleSubmit}
           className="w-full flex flex-col gap-7 mt-14"
         >
@@ -125,6 +187,13 @@ const Contact = () => {
             />
           </label>
 
+          <div hidden>
+            <label>
+              Leave this field empty
+              <input name="company_website" tabIndex={-1} autoComplete="off" />
+            </label>
+          </div>
+          {siteKey && <div ref={captchaHost} />}
           <button
             type="submit"
             disabled={loading}
